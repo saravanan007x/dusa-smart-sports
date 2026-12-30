@@ -1,0 +1,190 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "sqlite"
+  url = env("DATABASE_URL")
+}
+
+model Role {
+ 
+  id Int @id @default(autoincrement())
+  name String @unique
+  users User[]
+}
+model User {
+ 
+  id Int @id @default(autoincrement())
+  name String
+  email String @unique
+  passwordHash String
+  roleId Int
+  role Role @relation(fields:[roleId],references:[id])
+  customer Customer?
+  auditLogs AuditLog[]
+  tasks FollowUpTask[]
+}
+model Branch {
+ 
+  id Int @id @default(autoincrement())
+  name String
+  opens String @default("06:00")
+  closes String @default("22:00")
+  courts Court[]
+}
+model Court {
+ 
+  id Int @id @default(autoincrement())
+  name String
+  sport String
+  active Boolean @default(true)
+  branchId Int
+  branch Branch @relation(fields:[branchId],references:[id])
+  pricing CourtPricing[]
+  bookings Booking[]
+  blocks CourtBlock[]
+}
+model CourtPricing {
+ 
+  id Int @id @default(autoincrement())
+  courtId Int
+  court Court @relation(fields:[courtId],references:[id])
+  durationMin Int
+  price Int
+}
+model CourtBlock {
+ 
+  id Int @id @default(autoincrement())
+  courtId Int
+  court Court @relation(fields:[courtId],references:[id])
+  startAt DateTime
+  endAt DateTime
+  reason String
+}
+model Customer {
+ 
+  id Int @id @default(autoincrement())
+  name String
+  phone String
+  email String?
+  userId Int? @unique
+  user User? @relation(fields:[userId],references:[id])
+  bookings Booking[]
+  enquiries Enquiry[]
+  memberships Membership[]
+  notifications Notification[]
+}
+model Booking {
+ 
+  id Int @id @default(autoincrement())
+  reference String @unique
+  courtId Int
+  court Court @relation(fields:[courtId],references:[id])
+  customerId Int
+  customer Customer @relation(fields:[customerId],references:[id])
+  startAt DateTime
+  endAt DateTime
+  status String @default("Pending")
+  price Int
+  payment Payment?
+  transactions Transaction[]
+  createdAt DateTime @default(now())
+}
+model Payment {
+ 
+  id Int @id @default(autoincrement())
+  bookingId Int @unique
+  booking Booking @relation(fields:[bookingId],references:[id])
+  amount Int
+  status String
+  method String
+  reference String @unique
+  createdAt DateTime @default(now())
+}
+model Enquiry {
+ 
+  id Int @id @default(autoincrement())
+  name String
+  phone String
+  sport String
+  status String @default("New")
+  branchId Int?
+  customerId Int?
+  customer Customer? @relation(fields:[customerId],references:[id])
+  createdAt DateTime @default(now())
+}
+model MembershipPlan {
+ 
+  id Int @id @default(autoincrement())
+  name String
+  price Int
+  durationDays Int
+  active Boolean @default(true)
+  memberships Membership[]
+}
+model Membership {
+ 
+  id Int @id @default(autoincrement())
+  customerId Int
+  customer Customer @relation(fields:[customerId],references:[id])
+  planId Int
+  plan MembershipPlan @relation(fields:[planId],references:[id])
+  startAt DateTime
+  expiresAt DateTime
+  paymentStatus String
+  renewals Renewal[]
+  transactions Transaction[]
+}
+model Renewal {
+ 
+  id Int @id @default(autoincrement())
+  membershipId Int
+  membership Membership @relation(fields:[membershipId],references:[id])
+  oldExpiry DateTime
+  newExpiry DateTime
+  amount Int
+  createdAt DateTime @default(now())
+}
+model FollowUpTask {
+ 
+  id Int @id @default(autoincrement())
+  title String
+  dueAt DateTime
+  done Boolean @default(false)
+  userId Int
+  user User @relation(fields:[userId],references:[id])
+}
+model Notification {
+ 
+  id Int @id @default(autoincrement())
+  customerId Int
+  customer Customer @relation(fields:[customerId],references:[id])
+  channel String
+  message String
+  rule String?
+  createdAt DateTime @default(now())
+  @@unique([customerId,rule])
+}
+model Transaction {
+ 
+  id Int @id @default(autoincrement())
+  category String
+  amount Int
+  reference String @unique
+  bookingId Int?
+  booking Booking? @relation(fields:[bookingId],references:[id])
+  membershipId Int?
+  membership Membership? @relation(fields:[membershipId],references:[id])
+  createdAt DateTime @default(now())
+}
+model AuditLog {
+ 
+  id Int @id @default(autoincrement())
+  userId Int?
+  user User? @relation(fields:[userId],references:[id])
+  action String
+  detail String
+  createdAt DateTime @default(now())
+}
+
+

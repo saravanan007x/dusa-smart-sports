@@ -1,0 +1,19 @@
+import { PrismaClient } from '@prisma/client';
+import bcrypt from 'bcryptjs';
+const db=new PrismaClient();
+export async function seed(){
+  await db.auditLog.deleteMany(); await db.notification.deleteMany(); await db.transaction.deleteMany(); await db.renewal.deleteMany(); await db.payment.deleteMany(); await db.booking.deleteMany(); await db.courtBlock.deleteMany(); await db.courtPricing.deleteMany(); await db.court.deleteMany(); await db.branch.deleteMany(); await db.membership.deleteMany(); await db.membershipPlan.deleteMany(); await db.enquiry.deleteMany(); await db.followUpTask.deleteMany(); await db.customer.deleteMany(); await db.user.deleteMany(); await db.role.deleteMany();
+  const roles:any={}; for(const name of ['Owner','Receptionist','Customer']) roles[name]=await db.role.create({data:{name}});
+  const passwordHash=await bcrypt.hash('Demo@123',10);
+  const owner=await db.user.create({data:{name:'Arun Kumar',email:'owner@dusa.demo',passwordHash,roleId:roles.Owner.id}});
+  await db.user.create({data:{name:'Meena S',email:'reception@dusa.demo',passwordHash,roleId:roles.Receptionist.id}});
+  const customerUser=await db.user.create({data:{name:'Priya Raman',email:'customer@dusa.demo',passwordHash,roleId:roles.Customer.id}});
+  const customers=[]; for(const [i,name] of ['Priya Raman','Karthik S','Ananya Iyer','Vikram Raj','Nisha M','Suresh P','Divya K'].entries()) customers.push(await db.customer.create({data:{name,phone:`90000000${String(i+1).padStart(2,'0')}`,email:`member${i+1}@example.test`,userId:i===0?customerUser.id:undefined}}));
+  for(const [name,sport,count,price] of [['Tiruppalai','Badminton',4,450],['Kalavasal','Pickleball',2,550]] as const){const branch=await db.branch.create({data:{name,opens:'06:00',closes:'22:00'}});for(let i=1;i<=count;i++){const court=await db.court.create({data:{name:`${sport} Court ${i}`,sport,branchId:branch.id}});await db.courtPricing.create({data:{courtId:court.id,durationMin:60,price}})}}
+  const plans=[];for(const [name,price,durationDays] of [['Gold',2499,30],['Platinum',5999,90],['Couple',4499,30],['Badminton Coaching',3999,30],['Pickleball Coaching',4299,30]] as const) plans.push(await db.membershipPlan.create({data:{name,price,durationDays}}));
+  for(let i=0;i<6;i++){const start=new Date();start.setDate(start.getDate()-(i*8+6));const expires=new Date(start);expires.setDate(expires.getDate()+plans[i%plans.length].durationDays);const m=await db.membership.create({data:{customerId:customers[i].id,planId:plans[i%plans.length].id,startAt:start,expiresAt:expires,paymentStatus:'Paid'}});await db.transaction.create({data:{category:'Membership',amount:plans[i%plans.length].price,reference:`SEED-M-${i}`,membershipId:m.id,createdAt:start}})}
+  const courts=await db.court.findMany({include:{pricing:true}});for(let i=0;i<28;i++){const start=new Date();start.setDate(start.getDate()-(i%14));start.setHours(7+(i%11),0,0,0);const court=courts[i%courts.length];const end=new Date(start.getTime()+3600000);const b=await db.booking.create({data:{reference:`SEED-B-${i}`,courtId:court.id,customerId:customers[i%customers.length].id,startAt:start,endAt:end,status:'Completed',price:court.pricing[0].price}});await db.payment.create({data:{bookingId:b.id,amount:b.price,status:'Paid',method:'Mock',reference:`SEED-P-${i}`}});await db.transaction.create({data:{category:'Booking',amount:b.price,reference:`SEED-T-${i}`,bookingId:b.id,createdAt:start}})}
+  for(const [i,name] of ['Rohit N','Lakshmi P','Farhan A','Sneha V'].entries()) await db.enquiry.create({data:{name,phone:`98888000${i}0`,sport:i%2?'Pickleball':'Badminton',status:['New','Contacted','Trial Scheduled','Converted'][i]}});
+  await db.followUpTask.create({data:{title:'Call Rohit about trial session',dueAt:new Date(Date.now()+86400000),userId:owner.id}});
+}
+if(process.argv[1]?.endsWith('seed.ts')) seed().finally(()=>db.$disconnect());

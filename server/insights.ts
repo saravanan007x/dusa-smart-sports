@@ -1,0 +1,33 @@
+import type {PrismaClient} from '@prisma/client';
+
+const inRange=(d:Date,a:Date,b:Date)=>d>=a&&d<=b;
+const localParts=(d:Date)=>{const parts=new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Kolkata',weekday:'short',hour:'2-digit',hourCycle:'h23'}).formatToParts(d);return {day:parts.find(p=>p.type==='weekday')?.value||'',hour:Number(parts.find(p=>p.type==='hour')?.value||0)}};
+export async function ownerInsights(db:PrismaClient,q:Record<string,unknown>){
+  const to=q.to?new Date(String(q.to)):new Date();const from=q.from?new Date(String(q.from)):new Date(to.getTime()-30*86400000);
+  if(!Number.isFinite(from.getTime())||!Number.isFinite(to.getTime())||from>to)throw new Error('Invalid date range');
+  const branchId=q.branchId?Number(q.branchId):undefined;const sport=q.sport?String(q.sport):undefined;const category=q.category?String(q.category):undefined;
+  const duration=to.getTime()-from.getTime();const previousTo=new Date(from.getTime()-1);const previousFrom=new Date(previousTo.getTime()-duration);
+  const [courts,allBookings,transactions,memberships,renewals,branches]=await Promise.all([
+    db.court.findMany({where:{branchId,sport,active:true},include:{branch:true}}),
+    db.booking.findMany({where:{startAt:{gte:previousFrom,lte:to},court:{branchId,sport}},include:{court:{include:{branch:true}},customer:true},orderBy:{createdAt:'desc'}}),
+    db.transaction.findMany({where:{createdAt:{gte:previousFrom,lte:to}},orderBy:{createdAt:'desc'}}),
+    db.membership.findMany({include:{customer:true,plan:true,renewals:true}}),
+    db.renewal.findMany({where:{createdAt:{gte:from,lte:to}},include:{membership:{include:{customer:true,plan:true}}}}),
+    db.branch.findMany({include:{courts:true}})
+  ]);
+  const bookingMap=new Map(allBookings.map(b=>[b.id,b]));
+  const eligible=(t:(typeof transactions)[number])=>t.category==='Membership'?!branchId&&!sport:!!t.bookingId&&bookingMap.has(t.bookingId);
+  const filtered=transactions.filter(t=>eligible(t)&&(!category||t.category===category));
+  const currentTx=filtered.filter(t=>inRange(t.createdAt,from,to));const previousTx=filtered.filter(t=>inRange(t.createdAt,previousFrom,previousTo));
+  const revenue=(ts:typeof transactions)=>ts.reduce((s,t)=>s+t.amount,0);
+  const currentBookings=allBookings.filter(b=>inRange(b.startAt,from,to)&&b.status!=='Cancelled');const previousBookings=allBookings.filter(b=>inRange(b.startAt,previousFrom,previousTo)&&b.status!=='Cancelled');
+  const days=Math.max(1,Math.ceil(duration/86400000));const capacity=courts.length*days*16;
+  const currentMemberships=memberships.filter(m=>m.expiresAt>to);const previousMemberships=memberships.filter(m=>m.startAt<=previousTo&&m.expiresAt>previousTo);
+  const trendMap=new Map<string,{day:string;booking:number;membership:number}>();for(const t of currentTx){const key=t.createdAt.toISOString().slice(0,10);const row=trendMap.get(key)||{day:key,booking:0,membership:0};if(t.category==='Booking')row.booking+=t.amount;else row.membership+=t.amount;trendMap.set(key,row)}
+  const branchRows=branches.filter(b=>!branchId||b.id===branchId).map(b=>{const relevant=currentBookings.filter(x=>x.court.branchId===b.id);const amount=currentTx.filter(t=>t.category==='Booking'&&relevant.some(x=>x.id===t.bookingId)).reduce((s,t)=>s+t.amount,0);const available=b.courts.filter(c=>c.active&&(!sport||c.sport===sport)).length*days*16;return {name:b.name,revenue:amount,bookings:relevant.length,utilization:available?Math.round(relevant.length/available*100):0,contribution:0}});const totalBranchRevenue=branchRows.reduce((s,b)=>s+b.revenue,0);for(const b of branchRows)b.contribution=totalBranchRevenue?Math.round(b.revenue/totalBranchRevenue*100):0;
+  const weekdays=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];const occupancy=weekdays.map(day=>({day,hours:Array.from({length:16},(_,i)=>{const hour=i+6;const count=currentBookings.filter(b=>{const p=localParts(b.startAt);return p.day===day&&p.hour===hour}).length;const possible=courts.length*Math.max(1,Math.ceil(days/7));return {hour,count,percent:possible?Math.min(100,Math.round(count/possible*100)):0}})}));
+  const upcoming=memberships.filter(m=>m.expiresAt>=to&&m.expiresAt<=new Date(to.getTime()+30*86400000)).sort((a,b)=>a.expiresAt.getTime()-b.expiresAt.getTime()).slice(0,8).map(m=>({id:m.id,name:m.customer.name,plan:m.plan.name,expiresAt:m.expiresAt,status:'Expiring soon'}));
+  const planMap=new Map<string,number>();for(const m of currentMemberships)planMap.set(m.plan.name,(planMap.get(m.plan.name)||0)+1);
+  const activity=[...currentBookings.map(b=>({id:`b${b.id}`,type:b.status==='Completed'?'Completed booking':'Court booking',title:`${b.customer.name} · ${b.court.name}`,at:b.createdAt,status:b.status,target:'Bookings'})),...memberships.filter(m=>inRange(m.startAt,from,to)).map(m=>({id:`m${m.id}`,type:'Membership registration',title:`${m.customer.name} · ${m.plan.name}`,at:m.startAt,status:'Paid',target:'CRM'})),...renewals.map(r=>({id:`r${r.id}`,type:'Membership renewal',title:`${r.membership.customer.name} · ${r.membership.plan.name}`,at:r.createdAt,status:'Paid',target:'CRM'})),...currentTx.map(t=>({id:`t${t.id}`,type:'Payment transaction',title:t.reference,at:t.createdAt,status:'Paid',target:'Reports'}))].sort((a,b)=>b.at.getTime()-a.at.getTime()).slice(0,8);
+  return {scopeNote:branchId||sport?'Memberships have no branch or sport assignment; revenue in this view includes court bookings only.':'',metrics:{revenue:revenue(currentTx),bookingRevenue:revenue(currentTx.filter(t=>t.category==='Booking')),membershipRevenue:revenue(currentTx.filter(t=>t.category==='Membership')),activeMembers:currentMemberships.length,bookings:currentBookings.length,utilization:capacity?Math.round(currentBookings.length/capacity*100):0},previous:{revenue:revenue(previousTx),bookingRevenue:revenue(previousTx.filter(t=>t.category==='Booking')),membershipRevenue:revenue(previousTx.filter(t=>t.category==='Membership')),activeMembers:previousMemberships.length,bookings:previousBookings.length,utilization:courts.length?Math.round(previousBookings.length/capacity*100):0},trend:[...trendMap.values()].sort((a,b)=>a.day.localeCompare(b.day)),branches:branchRows,occupancy,memberships:{active:currentMemberships.length,expiring:upcoming.length,renewed:memberships.filter(m=>m.renewals.some(r=>inRange(r.createdAt,from,to))).length,expired:memberships.filter(m=>m.expiresAt<to).length,plans:[...planMap].map(([name,count])=>({name,count})),upcoming},recentBookings:currentBookings.slice(0,5).map(b=>({id:b.id,reference:b.reference,name:b.customer.name,court:b.court.name,at:b.startAt,status:b.status})),recentTransactions:currentTx.slice(0,5),reportRows:currentTx,activity};
+}
